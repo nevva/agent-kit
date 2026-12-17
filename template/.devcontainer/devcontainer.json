@@ -1,0 +1,19 @@
+{
+  "name": "Agent Kit • ${localWorkspaceFolderBasename}",
+  "build": { "dockerfile": "Dockerfile" },
+  "workspaceMount": "source=${localWorkspaceFolder},target=/workspaces/${localWorkspaceFolderBasename},type=bind",
+  "workspaceFolder": "/workspaces/${localWorkspaceFolderBasename}",
+  "remoteUser": "dev",
+  "init": true,
+  "mounts": [
+    "source=agent-kit-${devcontainerId},target=/home/dev/.kit,type=volume"
+  ],
+  "containerEnv": { "AGENT_KIT_CONTAINER": "1" },
+  "postCreateCommand": ["bash", "kit", "prepare"],
+  "waitFor": "postCreateCommand",
+  "forwardPorts": [8787, 1455],
+  "portsAttributes": {
+    "8787": { "label": "Project preview", "onAutoForward": "notify" },
+    "1455": { "label": "Codex OAuth", "onAutoForward": "silent" }
+  }
+}
