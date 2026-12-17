@@ -1,5 +1,6 @@
 * text=auto
 kit text eol=lf
+.devcontainer/kit text eol=lf
 *.sh text eol=lf
 *.mjs text eol=lf
 Dockerfile text eol=lf

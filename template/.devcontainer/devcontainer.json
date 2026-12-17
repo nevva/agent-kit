@@ -6,10 +6,19 @@
   "remoteUser": "dev",
   "init": true,
   "mounts": [
-    "source=agent-kit-${devcontainerId},target=/home/dev/.kit,type=volume"
+    "source=agent-kit-${devcontainerId},target=/home/dev/.kit,type=volume",
+    "source=${localWorkspaceFolder}/.devcontainer,target=/workspaces/${localWorkspaceFolderBasename}/.devcontainer,type=bind,readonly"
   ],
-  "containerEnv": { "AGENT_KIT_CONTAINER": "1" },
-  "postCreateCommand": ["bash", "kit", "prepare"],
+  "containerEnv": {
+    "AGENT_KIT_CONTAINER": "1",
+    "GIT_CONFIG_GLOBAL": "/home/dev/.kit/config/git/config",
+    "GIT_CONFIG_COUNT": "2",
+    "GIT_CONFIG_KEY_0": "credential.helper",
+    "GIT_CONFIG_VALUE_0": "",
+    "GIT_CONFIG_KEY_1": "credential.https://github.com.helper",
+    "GIT_CONFIG_VALUE_1": "!gh auth git-credential"
+  },
+  "postCreateCommand": ["bash", ".devcontainer/kit", "prepare"],
   "waitFor": "postCreateCommand",
   "forwardPorts": [8787, 1455],
   "portsAttributes": {

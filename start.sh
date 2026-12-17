@@ -58,10 +58,19 @@ END_AGENT_KIT
   "remoteUser": "dev",
   "init": true,
   "mounts": [
-    "source=agent-kit-${devcontainerId},target=/home/dev/.kit,type=volume"
+    "source=agent-kit-${devcontainerId},target=/home/dev/.kit,type=volume",
+    "source=${localWorkspaceFolder}/.devcontainer,target=/workspaces/${localWorkspaceFolderBasename}/.devcontainer,type=bind,readonly"
   ],
-  "containerEnv": { "AGENT_KIT_CONTAINER": "1" },
-  "postCreateCommand": ["bash", "kit", "prepare"],
+  "containerEnv": {
+    "AGENT_KIT_CONTAINER": "1",
+    "GIT_CONFIG_GLOBAL": "/home/dev/.kit/config/git/config",
+    "GIT_CONFIG_COUNT": "2",
+    "GIT_CONFIG_KEY_0": "credential.helper",
+    "GIT_CONFIG_VALUE_0": "",
+    "GIT_CONFIG_KEY_1": "credential.https://github.com.helper",
+    "GIT_CONFIG_VALUE_1": "!gh auth git-credential"
+  },
+  "postCreateCommand": ["bash", ".devcontainer/kit", "prepare"],
   "waitFor": "postCreateCommand",
   "forwardPorts": [8787, 1455],
   "portsAttributes": {
@@ -111,6 +120,164 @@ After I approve, read AGENTS.md and build a working first version in this folder
 When GitHub access is needed, let me sign in myself with `bash kit github` in a separate terminal. Never ask for secrets or login codes in chat. Review what will leave the computer. Ask separately before pushing code, publishing, creating remote resources, or incurring costs. Name the destination and mention if a push can trigger deployment.
 
 If I approve, verify the remote branch and deployed URL where applicable. Otherwise give me the exact next commands. Report local tests, dry runs, and live deployments separately.
+END_AGENT_KIT
+  cat > .devcontainer/kit <<'END_AGENT_KIT'
+#!/usr/bin/env bash
+set -Eeuo pipefail
+cd "$(dirname "$0")/.."
+
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+
+# Host channels VS Code forwards into the container. Agents start without them, so they
+# can't use the host's SSH keys, Git credentials, or browser.
+agent_env() {
+  local name unset=()
+  for name in $(compgen -e); do
+    case $name in
+      SSH_AUTH_SOCK|SSH_ASKPASS|GIT_ASKPASS|GPG_AGENT_INFO|BROWSER|DISPLAY|WAYLAND_DISPLAY|\
+      VSCODE_GIT_*|VSCODE_IPC_HOOK_CLI|REMOTE_CONTAINERS*) unset+=(-u "$name") ;;
+    esac
+  done
+  env "${unset[@]}" "$@"
+}
+
+# GIT_CONFIG_GLOBAL points at this project's volume, so the host .gitconfig that VS Code
+# copies in is ignored. Keep only the host's name and email as a starting identity.
+import_identity() {
+  local name email
+  mkdir -p "$(dirname "$GIT_CONFIG_GLOBAL")"
+  touch "$GIT_CONFIG_GLOBAL"
+  [[ -z $(git config --global user.email || true) ]] || return 0
+  name=$(git config --file "$HOME/.gitconfig" user.name 2>/dev/null || true)
+  email=$(git config --file "$HOME/.gitconfig" user.email 2>/dev/null || true)
+  if [[ -n $name && -n $email ]]; then
+    git config --global user.name "$name"
+    git config --global user.email "$email"
+  fi
+}
+
+prepare() {
+  umask 077
+  mkdir -p "$GH_CONFIG_DIR" "$CODEX_HOME" "$CLAUDE_CONFIG_DIR" "$COPILOT_HOME" "$MISE_CONFIG_DIR"
+  if [[ ! -e .git ]]; then
+    git init --initial-branch=main
+  fi
+  # Earlier versions set the helper in .git/config, which breaks git on the host.
+  # devcontainer.json now sets it through GIT_CONFIG_* for the container only.
+  if [[ $(git config --local --get-all credential.https://github.com.helper 2>/dev/null || true) == $'\n!gh auth git-credential' ]]; then
+    git config --local --unset-all credential.https://github.com.helper
+  fi
+  import_identity
+  echo "Git is ready. If the menu does not open, run bash kit start."
+}
+
+interview() {
+  local choice=${1:-} cli spec prompt
+  if [[ -z $choice ]]; then
+    printf '\n  Agent Kit  /  %s\n\n' "${PWD##*/}"
+    printf '  1  Codex\n  2  Claude Code\n  3  GitHub Copilot CLI\n  4  Continue without an agent\n\n'
+    printf 'Sign in with the provider you choose. Usage charges may apply.\n'
+    read -r -p 'Choose an option [1–4, Enter for Codex] ' choice
+  fi
+  case $choice in
+    ''|1|codex) cli=codex; spec=codex@0.178.0 ;;
+    2|claude) cli=claude; spec=claude@2.1.351 ;;
+    3|copilot) cli=copilot; spec=copilot@1.0.128 ;;
+    4|skip) echo 'Run bash kit start when you are ready. See README.md for available templates.'; return 0 ;;
+    *) fail 'Invalid option. Run bash kit start to try again.' ;;
+  esac
+  if ! command -v "$cli" >/dev/null; then
+    echo "Installing $spec in this project's Docker volume with mise."
+    mise use --global --pin "$spec"
+  fi
+  import_identity
+  "$cli" --version
+  if [[ -f PROJECT.md ]]; then
+    prompt="Read AGENTS.md and PROJECT.md. Briefly summarize what works and suggest one next step. Ask me before making changes. Follow the language preferences in AGENTS.md and PROJECT.md. If I write in another language without giving a preference, ask once in that language whether to keep the conversation and project work in English."
+  else
+    prompt=$(cat .devcontainer/interview.md)
+  fi
+  if [[ $cli == copilot ]]; then
+    agent_env copilot -i "$prompt"
+  else
+    agent_env "$cli" "$prompt"
+  fi
+}
+
+github() {
+  local owner id repo answer
+  if ! gh auth status -h github.com >/dev/null 2>&1; then
+    echo 'Sign in through your browser. GitHub CLI may request access to multiple repositories.'
+    echo 'For an existing repository, you can cancel and run gh auth login --with-token instead.'
+    gh auth login --hostname github.com --git-protocol https --web
+  fi
+  read -r owner id < <(gh api user --jq '[.login, (.id|tostring)] | @tsv')
+  import_identity
+  printf 'Signed in as %s. Current Git identity for this project\n' "$owner"
+  git config --global user.name || true
+  git config --global user.email || true
+  read -r -p "Use $owner and the GitHub noreply address for this project? [Y/n] " answer
+  case $answer in
+    ''|y|Y|yes|Yes|YES)
+      git config --global user.name "$owner"
+      git config --global user.email "$id+$owner@users.noreply.github.com"
+      ;;
+  esac
+  if git remote get-url origin >/dev/null 2>&1; then
+    echo 'Keeping the existing origin. Run git remote get-url origin to check its URL.'
+    return 0
+  fi
+  read -r -p 'Create a new private repo [n], connect an existing repo [e], or just sign in [Enter]? ' answer
+  case $answer in
+    n)
+      repo="$owner/${PWD##*/}"
+      read -r -p "Create the private repository $repo on GitHub? Type yes to continue. " answer
+      [[ $answer == yes ]] || return 0
+      gh repo create "$repo" --private
+      git remote add origin "https://github.com/$repo.git"
+      ;;
+    e)
+      read -r -p 'GitHub repository (owner/name) ' repo
+      [[ $repo =~ ^[a-zA-Z0-9][a-zA-Z0-9-]*/[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]] || fail 'Invalid repository name.'
+      gh repo view "$repo" --json nameWithOwner,visibility
+      read -r -p 'Set this repository as origin? [y/N] ' answer
+      [[ $answer == y || $answer == Y || $answer == yes ]] || return 0
+      git remote add origin "https://github.com/$repo.git"
+      git fetch origin
+      ;;
+    *) return 0 ;;
+  esac
+  echo 'No code has been pushed. Check git status and the origin URL before committing and pushing.'
+}
+
+doctor() {
+  for cmd in git gh mise codex claude copilot node uv; do
+    if command -v "$cmd" >/dev/null; then
+      "$cmd" --version | head -n 1 || true
+    else
+      echo "$cmd is not installed"
+    fi
+  done
+  git status --short --branch
+  git remote
+  if gh auth status -h github.com >/dev/null 2>&1; then echo 'Signed in to GitHub.'; else echo 'Not signed in to GitHub.'; fi
+}
+
+[[ ${AGENT_KIT_CONTAINER:-} == 1 ]] || fail 'Open the folder in VS Code and run Dev Containers: Reopen in Container.'
+case ${1:-start} in
+  prepare) prepare ;;
+  auto)
+    [[ ! -f .git/agent-kit-started ]] || exit 0
+    trap 'echo "Setup stopped. Run bash kit start to try again."; read -r -p "Press Enter to close." _ || true' ERR
+    interview
+    touch .git/agent-kit-started
+    ;;
+  start) interview "${2:-}"; touch .git/agent-kit-started ;;
+  github) github ;;
+  init) bash .devcontainer/scaffold.sh "${2:-}" ;;
+  doctor) doctor ;;
+  *) fail 'Run bash kit with start [codex|claude|copilot], github, init [site|service|python|worker], or doctor.' ;;
+esac
 END_AGENT_KIT
   cat > .devcontainer/scaffold.sh <<'END_AGENT_KIT'
 #!/usr/bin/env bash
@@ -319,6 +486,7 @@ END_AGENT_KIT
   cat > .gitattributes <<'END_AGENT_KIT'
 * text=auto
 kit text eol=lf
+.devcontainer/kit text eol=lf
 *.sh text eol=lf
 *.mjs text eol=lf
 Dockerfile text eol=lf
@@ -363,7 +531,7 @@ END_AGENT_KIT
       "label": "Agent Kit • Start project interview",
       "type": "process",
       "command": "bash",
-      "args": ["kit", "auto"],
+      "args": [".devcontainer/kit", "auto"],
       "runOptions": { "runOn": "folderOpen" },
       "presentation": { "reveal": "always", "panel": "dedicated", "focus": true, "showReuseMessage": false, "close": true },
       "problemMatcher": []
@@ -372,7 +540,7 @@ END_AGENT_KIT
       "label": "Agent Kit • Choose an agent",
       "type": "process",
       "command": "bash",
-      "args": ["kit", "start"],
+      "args": [".devcontainer/kit", "start"],
       "presentation": { "reveal": "always", "focus": true, "panel": "dedicated" },
       "problemMatcher": []
     }
@@ -397,6 +565,7 @@ Respect the latest explicit preference across agents and sessions. When updating
 ## Working in this project
 
 - Read `PROJECT.md` if it exists. Preserve the user's changes and build on earlier decisions. Start or resume the project interview with `bash kit start`.
+- `.devcontainer/` is read-only in the container. If the environment needs a change, such as a system package, port, or mount, describe the change and let the user apply it on the host and rebuild.
 - Work inside the Dev Container. Use mise to pin runtimes and tools. Review `mise.toml` before trusting it. Use `mise install`, `mise run dev`, and `mise run check` when the project defines them.
 - Keep changes focused. Explain non-obvious constraints in comments and let clear names convey what the code does.
 - Test the behavior you change. Add a regression test when useful and keep instructions in sync with the code.
@@ -405,6 +574,7 @@ Respect the latest explicit preference across agents and sessions. When updating
 
 - This repository uses the GitHub CLI (`gh`) as its HTTPS credential helper for github.com. Use `git` to push and `gh pr create` for pull requests.
 - If authentication is missing or GitHub returns 401 or 403, pause the affected action. Ask the user to check access and run `bash kit github` in their terminal. Never search for alternative credentials.
+- Git in the container ignores the host's Git configuration and credentials. Only `gh` answers for github.com. Don't work around this with SSH, other credential helpers, or tokens in URLs.
 - Keep sign-in in the user's terminal. Never ask for secrets in chat, read tokens, private keys, or session files, or commit credentials. Use placeholders in examples.
 - Review staged changes before committing. Never force-push. Before a push, deployment, remote change, purchase, or deletion, explain the target, account, visibility, and any cost. Get the user's approval before proceeding.
 END_AGENT_KIT
@@ -474,133 +644,17 @@ Visit [the health endpoint](http://localhost:8787/healthz). If you add applicati
 ## Keep credentials private
 
 This project's Docker volume stores tool settings and sign-ins. The agent shares your container user account and may have access to those credentials. Review each tool request. The approval rules in [AGENTS.md](AGENTS.md) guide agent behavior and do not enforce permissions.
+
+`.devcontainer/` is read-only in the container. To change the container setup, edit those files on your computer and rebuild. Agents start without the SSH agent, Git credentials, and browser that VS Code forwards from your computer, and Git in the container only uses `gh` for github.com.
+
+The agent can still write Git hooks and settings in `.git/` and tasks in `.vscode/`. Git and VS Code can run those on your computer if you use them outside the container. Check changes to those folders first.
 END_AGENT_KIT
   cat > kit <<'END_AGENT_KIT'
 #!/usr/bin/env bash
-set -Eeuo pipefail
-cd "$(dirname "$0")"
-
-fail() { printf '%s\n' "$*" >&2; exit 1; }
-
-prepare() {
-  umask 077
-  mkdir -p "$GH_CONFIG_DIR" "$CODEX_HOME" "$CLAUDE_CONFIG_DIR" "$COPILOT_HOME" "$MISE_CONFIG_DIR"
-  if [[ ! -e .git ]]; then
-    git init --initial-branch=main
-  fi
-  # The empty helper resets inherited helpers for github.com, including VS Code's.
-  git config --local --replace-all credential.https://github.com.helper ''
-  git config --local --add credential.https://github.com.helper '!gh auth git-credential'
-  echo "Git is ready. If the menu does not open, run bash kit start."
-}
-
-interview() {
-  local choice=${1:-} cli spec prompt
-  if [[ -z $choice ]]; then
-    printf '\n  Agent Kit  /  %s\n\n' "${PWD##*/}"
-    printf '  1  Codex\n  2  Claude Code\n  3  GitHub Copilot CLI\n  4  Continue without an agent\n\n'
-    printf 'Sign in with the provider you choose. Usage charges may apply.\n'
-    read -r -p 'Choose an option [1–4, Enter for Codex] ' choice
-  fi
-  case $choice in
-    ''|1|codex) cli=codex; spec=codex@0.178.0 ;;
-    2|claude) cli=claude; spec=claude@2.1.351 ;;
-    3|copilot) cli=copilot; spec=copilot@1.0.128 ;;
-    4|skip) echo 'Run bash kit start when you are ready. See README.md for available templates.'; return 0 ;;
-    *) fail 'Invalid option. Run bash kit start to try again.' ;;
-  esac
-  if ! command -v "$cli" >/dev/null; then
-    echo "Installing $spec in this project's Docker volume with mise."
-    mise use --global --pin "$spec"
-  fi
-  "$cli" --version
-  if [[ -f PROJECT.md ]]; then
-    prompt="Read AGENTS.md and PROJECT.md. Briefly summarize what works and suggest one next step. Ask me before making changes. Follow the language preferences in AGENTS.md and PROJECT.md. If I write in another language without giving a preference, ask once in that language whether to keep the conversation and project work in English."
-  else
-    prompt=$(cat .devcontainer/interview.md)
-  fi
-  if [[ $cli == copilot ]]; then
-    copilot -i "$prompt"
-  else
-    "$cli" "$prompt"
-  fi
-}
-
-github() {
-  local owner id repo answer
-  if ! gh auth status -h github.com >/dev/null 2>&1; then
-    echo 'Sign in through your browser. GitHub CLI may request access to multiple repositories.'
-    echo 'For an existing repository, you can cancel and run gh auth login --with-token instead.'
-    gh auth login --hostname github.com --git-protocol https --web
-  fi
-  read -r owner id < <(gh api user --jq '[.login, (.id|tostring)] | @tsv')
-  printf 'Signed in as %s. Current Git identity for this project\n' "$owner"
-  git config user.name || true
-  git config user.email || true
-  read -r -p "Use $owner and the GitHub noreply address for this project? [Y/n] " answer
-  case $answer in
-    ''|y|Y|yes|Yes|YES)
-      git config --local user.name "$owner"
-      git config --local user.email "$id+$owner@users.noreply.github.com"
-      ;;
-  esac
-  if git remote get-url origin >/dev/null 2>&1; then
-    echo 'Keeping the existing origin. Run git remote get-url origin to check its URL.'
-    return 0
-  fi
-  read -r -p 'Create a new private repo [n], connect an existing repo [e], or just sign in [Enter]? ' answer
-  case $answer in
-    n)
-      repo="$owner/${PWD##*/}"
-      read -r -p "Create the private repository $repo on GitHub? Type yes to continue. " answer
-      [[ $answer == yes ]] || return 0
-      gh repo create "$repo" --private
-      git remote add origin "https://github.com/$repo.git"
-      ;;
-    e)
-      read -r -p 'GitHub repository (owner/name) ' repo
-      [[ $repo =~ ^[a-zA-Z0-9][a-zA-Z0-9-]*/[a-zA-Z0-9_][a-zA-Z0-9_.-]*$ ]] || fail 'Invalid repository name.'
-      gh repo view "$repo" --json nameWithOwner,visibility
-      read -r -p 'Set this repository as origin? [y/N] ' answer
-      [[ $answer == y || $answer == Y || $answer == yes ]] || return 0
-      git remote add origin "https://github.com/$repo.git"
-      git fetch origin
-      ;;
-    *) return 0 ;;
-  esac
-  echo 'No code has been pushed. Check git status and the origin URL before committing and pushing.'
-}
-
-doctor() {
-  for cmd in git gh mise codex claude copilot node uv; do
-    if command -v "$cmd" >/dev/null; then
-      "$cmd" --version | head -n 1 || true
-    else
-      echo "$cmd is not installed"
-    fi
-  done
-  git status --short --branch
-  git remote
-  if gh auth status -h github.com >/dev/null 2>&1; then echo 'Signed in to GitHub.'; else echo 'Not signed in to GitHub.'; fi
-}
-
-[[ ${AGENT_KIT_CONTAINER:-} == 1 ]] || fail 'Open the folder in VS Code and run Dev Containers: Reopen in Container.'
-case ${1:-start} in
-  prepare) prepare ;;
-  auto)
-    [[ ! -f .git/agent-kit-started ]] || exit 0
-    trap 'echo "Setup stopped. Run bash kit start to try again."; read -r -p "Press Enter to close." _ || true' ERR
-    interview
-    touch .git/agent-kit-started
-    ;;
-  start) interview "${2:-}"; touch .git/agent-kit-started ;;
-  github) github ;;
-  init) bash .devcontainer/scaffold.sh "${2:-}" ;;
-  doctor) doctor ;;
-  *) fail 'Run bash kit with start [codex|claude|copilot], github, init [site|service|python|worker], or doctor.' ;;
-esac
+# Shortcut for bash kit. The real script is .devcontainer/kit, which is read-only in the container.
+exec bash "$(dirname "$0")/.devcontainer/kit" "$@"
 END_AGENT_KIT
-  chmod +x kit
+  chmod +x kit .devcontainer/kit
   hex=$(printf '%s' "$folder" | od -An -v -tx1 | tr -d '[:space:]')
   printf '\nOpening %s in VS Code. Review the workspace and the automatic task before approving them.\n' "$folder"
   printf 'If the menu does not open, run bash kit start in the container terminal.\n'
