@@ -68,8 +68,10 @@ See the [generated project README](template/README.md) for local development, Gi
 ## Credentials and permissions
 
 - Your code lives in the local project folder. Tools, agent settings, and sign-ins persist across rebuilds in a Docker volume for that Dev Container. Treat the volume as sensitive. Deleting the project folder leaves the volume in place.
-- Git uses `gh` as its HTTPS credential helper for github.com in this repository. Browser sign-in can grant access to multiple repositories. For an existing repo, you can use a fine-grained token limited to that repo with `gh auth login --with-token` in the terminal.
-- The agent runs as the container user `dev` and can access that user's files and credentials. VS Code may forward credentials according to your settings. Agent Kit leaves the host Docker socket and browser profile unmounted.
+- Git in the container uses `gh` for github.com and no other credential helper. It ignores the host Git configuration that VS Code copies in, apart from your name and email. The setting lives in the container environment, so `.git/config` stays usable by Git on the host. Browser sign-in can grant access to multiple repositories. For an existing repo, you can use a fine-grained token limited to that repo with `gh auth login --with-token` in the terminal.
+- `.devcontainer/` is read-only inside the container, so an agent can't change the container setup or add commands that VS Code runs on the host.
+- `bash kit start` launches agents without the channels VS Code forwards from the host, such as the SSH agent, the Git credential bridge, and the browser opener. The sockets behind them stay in the container, though, and the agent runs as the same user as VS Code, so a determined agent could still find them. Agent Kit leaves the host Docker socket and browser profile unmounted.
+- The agent can write to `.git/` and `.vscode/`. Git hooks, Git settings, and VS Code tasks there can run commands on the host if you use Git or open the folder in VS Code outside the container. Review changes to those folders before you do.
 - The [shared instructions](template/AGENTS.md) tell agents to ask before external changes. Review tool requests and what you share with the provider. Keep secrets out of chat and source control.
 
 ## Troubleshooting
@@ -82,6 +84,11 @@ See the [generated project README](template/README.md) for local development, Gi
 | Setup stops partway through | Check the error and the files already created. Ask the agent to finish the setup in the existing folder. |
 
 ## Developing Agent Kit
+
+### Sandbox spike
+
+`tests/spike.sh` reports what the host forwards into a project's container. Copy it into a project, open a terminal in VS Code inside the container, and run `bash spike.sh`. It needs a VS Code terminal because `devcontainer exec` doesn't forward host channels. The report lists names, paths, and counts, but no secrets or usernames.
+
 
 Edit `bootstrap/` and `template/`, then regenerate both standalone launchers and run the offline tests.
 

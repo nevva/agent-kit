@@ -26,7 +26,7 @@ start_project() {
   mkdir "$name"
   cd "$name"
   # TEMPLATE
-  chmod +x kit
+  chmod +x kit .devcontainer/kit
   hex=$(printf '%s' "$folder" | od -An -v -tx1 | tr -d '[:space:]')
   printf '\nOpening %s in VS Code. Review the workspace and the automatic task before approving them.\n' "$folder"
   printf 'If the menu does not open, run bash kit start in the container terminal.\n'

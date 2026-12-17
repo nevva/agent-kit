@@ -60,3 +60,7 @@ Visit [the health endpoint](http://localhost:8787/healthz). If you add applicati
 ## Keep credentials private
 
 This project's Docker volume stores tool settings and sign-ins. The agent shares your container user account and may have access to those credentials. Review each tool request. The approval rules in [AGENTS.md](AGENTS.md) guide agent behavior and do not enforce permissions.
+
+`.devcontainer/` is read-only in the container. To change the container setup, edit those files on your computer and rebuild. Agents start without the SSH agent, Git credentials, and browser that VS Code forwards from your computer, and Git in the container only uses `gh` for github.com.
+
+The agent can still write Git hooks and settings in `.git/` and tasks in `.vscode/`. Git and VS Code can run those on your computer if you use them outside the container. Check changes to those folders first.

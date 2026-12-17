@@ -2,6 +2,13 @@
 # Run in the Dev Container created from template/ or a generated project.
 set -euo pipefail
 [[ ${AGENT_KIT_CONTAINER:-} == 1 ]] || { echo 'Run in the container.'; exit 1; }
+if touch .devcontainer/.probe 2>/dev/null; then
+  rm -f .devcontainer/.probe
+  echo '.devcontainer is writable in the container' >&2
+  exit 1
+fi
+test "$(git config --get-all credential.https://github.com.helper)" = '!gh auth git-credential'
+test -z "$(git config --get-all credential.helper)"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 for kind in site python service worker; do
@@ -18,7 +25,7 @@ for kind in site python service worker; do
       exit 1
     fi
     if [[ $kind == python ]]; then
-      mise run dev | grep -q 'Hello, world!'
+      grep -q 'Hello, world!' <<<"$(mise run dev)"
       exit
     fi
     url=http://127.0.0.1:8787/healthz

@@ -5,7 +5,7 @@
       "label": "Agent Kit • Start project interview",
       "type": "process",
       "command": "bash",
-      "args": ["kit", "auto"],
+      "args": [".devcontainer/kit", "auto"],
       "runOptions": { "runOn": "folderOpen" },
       "presentation": { "reveal": "always", "panel": "dedicated", "focus": true, "showReuseMessage": false, "close": true },
       "problemMatcher": []
@@ -14,7 +14,7 @@
       "label": "Agent Kit • Choose an agent",
       "type": "process",
       "command": "bash",
-      "args": ["kit", "start"],
+      "args": [".devcontainer/kit", "start"],
       "presentation": { "reveal": "always", "focus": true, "panel": "dedicated" },
       "problemMatcher": []
     }
